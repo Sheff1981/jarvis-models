@@ -1,0 +1,60 @@
+name: Preserve 135M checkpoint 144
+on:
+  push:
+    paths: ['.github/workflows/preserve-checkpoint-144.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: preserve-jarvis-models
+  cancel-in-progress: false
+jobs:
+  preserve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: 135m-checkpoint-144-2026-12-27
+    steps:
+      - name: Fetch and verify source archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          cd assets
+          : > SOURCE_SHA256SUMS
+          while read -r name id sha; do
+            gh api "/repos/Sheff1981/jarvis-core-/actions/artifacts/$id/zip" > "$name.zip"
+            echo "$sha  $name.zip" | sha256sum -c -
+            echo "$sha  $name.zip" >> SOURCE_SHA256SUMS
+            unzip -tq "$name.zip"
+            if (( $(stat -c%s "$name.zip") >= 2147483648 )); then
+              split -b 1024M -d -a 3 "$name.zip" "$name.zip.part-"
+              rm "$name.zip"
+            fi
+          done <<'SOURCES'
+          jarvis-135m-dialogue-resumed-144 17999525615 17aca5edbeb8322ddc88c7936bc05112d9d8945ff90c330090279d4f7c2f4809
+          SOURCES
+          sha256sum -- *.zip* > SHA256SUMS
+          printf 'Source archive hashes: SOURCE_SHA256SUMS. Stored assets: SHA256SUMS. Reassemble split ZIP with cat NAME.zip.part-* > NAME.zip, then verify source hash. Public distribution review pending.\n' > README.txt
+      - name: Preserve as a nonpublic draft release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+          gh release create "$TAG" assets/* --draft --target "$GITHUB_SHA" --title "JARVIS 135M checkpoint 144 backup" --notes "Verified staging backup; not approved for public redistribution yet."
+          gh release view "$TAG" --json isDraft,assets,url > release.json
+          python - <<'PY'
+          import json, pathlib
+          r=json.loads(pathlib.Path("release.json").read_text())
+          assert r["isDraft"] is True
+          actual={x["name"]:x["size"] for x in r["assets"]}
+          expected={p.name:p.stat().st_size for p in pathlib.Path("assets").iterdir() if p.is_file()}
+          assert actual==expected,(actual,expected)
+          print("PASS draft archive assets",len(actual),"bytes",sum(actual.values()),r["url"])
+          PY
