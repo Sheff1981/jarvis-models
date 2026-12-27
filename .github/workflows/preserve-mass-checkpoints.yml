@@ -24,6 +24,8 @@ jobs:
         run: |
           set -euo pipefail
           gh api --paginate 'repos/Sheff1981/jarvis-core-/actions/workflows/470801672/runs?status=success&per_page=100' --jq '.workflow_runs[].id' > run_ids
+          gh api --paginate 'repos/Sheff1981/jarvis-core-/actions/workflows/native-135m-training-day.yml/runs?per_page=100' --jq '.workflow_runs[].id' >> run_ids
+          sort -u run_ids -o run_ids
           while read -r run; do
             gh api "repos/Sheff1981/jarvis-core-/actions/runs/$run/artifacts?per_page=100" --jq '.artifacts[] | select(.expired==false and (.name|startswith("jarvis-135m-mass-candidate-"))) | [.name,.id,.digest] | @tsv' > selected
             while IFS=$'\t' read -r name id digest; do
@@ -39,7 +41,12 @@ jobs:
               printf '%s  %s.zip\n' "${digest#sha256:}" "$name" > SOURCE_SHA256SUMS
               sha256sum -c SOURCE_SHA256SUMS
               unzip -tq "$name.zip"
-              unzip -p "$name.zip" retention.txt | grep -Fxq 'retention=PASS'
+              if ! unzip -p "$name.zip" retention.txt | grep -Fxq 'retention=PASS'; then
+                echo "Skipping unaccepted candidate $id"
+                cd ..
+                rm -r assets
+                continue
+              fi
               if (( $(stat -c%s "$name.zip") >= 2147483648 )); then
                 split -b 1024M -d -a 3 "$name.zip" "$name.zip.part-"
                 rm "$name.zip"
