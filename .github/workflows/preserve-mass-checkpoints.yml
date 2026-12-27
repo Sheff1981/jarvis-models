@@ -50,14 +50,14 @@ jobs:
               gh release create "$tag" assets/* --draft --target "$GITHUB_SHA" --title "JARVIS accepted streaming checkpoint $run" --notes "Verified accepted checkpoint, optimizer, tokenizer and corpus cursor. Nonpublic archive."
               gh release view "$tag" --json isDraft,assets,url > release.json
               python - <<'PY'
-              import json,pathlib
-              r=json.loads(pathlib.Path("release.json").read_text())
-              assert r["isDraft"] is True
-              actual={x["name"]:x["size"] for x in r["assets"]}
-              expected={p.name:p.stat().st_size for p in pathlib.Path("assets").iterdir() if p.is_file()}
-              assert actual==expected
-              print("PASS draft archive",r["url"],sum(actual.values()))
-              PY
+          import json,pathlib
+          r=json.loads(pathlib.Path("release.json").read_text())
+          assert r["isDraft"] is True
+          actual={x["name"]:x["size"] for x in r["assets"]}
+          expected={p.name:p.stat().st_size for p in pathlib.Path("assets").iterdir() if p.is_file()}
+          assert actual==expected
+          print("PASS draft archive",r["url"],sum(actual.values()))
+          PY
               rm -r assets
             done < selected
           done < run_ids
