@@ -1,0 +1,63 @@
+name: Preserve accepted streaming training checkpoints
+on:
+  push:
+    paths: ['.github/workflows/preserve-mass-checkpoints.yml']
+  schedule:
+    - cron: '17 */3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: preserve-jarvis-models
+  cancel-in-progress: false
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Archive successful streaming training runs without replacing prior releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --paginate 'repos/Sheff1981/jarvis-core-/actions/workflows/470801672/runs?status=success&per_page=100' --jq '.workflow_runs[].id' > run_ids
+          while read -r run; do
+            gh api "repos/Sheff1981/jarvis-core-/actions/runs/$run/artifacts?per_page=100" --jq '.artifacts[] | select(.expired==false and (.name|startswith("jarvis-135m-mass-candidate-"))) | [.name,.id,.digest] | @tsv' > selected
+            while IFS=$'\t' read -r name id digest; do
+              [[ "$name" =~ ^jarvis-135m-mass-candidate-[0-9]+$ && "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+              tag="mass-checkpoint-run-$run-artifact-$id"
+              if gh release view "$tag" >/dev/null 2>&1; then
+                echo "Already preserved $tag"
+                continue
+              fi
+              mkdir -p assets
+              gh api "/repos/Sheff1981/jarvis-core-/actions/artifacts/$id/zip" > "assets/$name.zip"
+              cd assets
+              printf '%s  %s.zip\n' "${digest#sha256:}" "$name" > SOURCE_SHA256SUMS
+              sha256sum -c SOURCE_SHA256SUMS
+              unzip -tq "$name.zip"
+              unzip -p "$name.zip" retention.txt | grep -Fxq 'retention=PASS'
+              if (( $(stat -c%s "$name.zip") >= 2147483648 )); then
+                split -b 1024M -d -a 3 "$name.zip" "$name.zip.part-"
+                rm "$name.zip"
+              fi
+              sha256sum -- *.zip* > SHA256SUMS
+              printf 'Accepted source run %s, artifact %s. Verify SHA256SUMS, reassemble name.zip.part-* if split, and check SOURCE_SHA256SUMS. Nonpublic backup.\n' "$run" "$id" > README.txt
+              cd ..
+              gh release create "$tag" assets/* --draft --target "$GITHUB_SHA" --title "JARVIS accepted streaming checkpoint $run" --notes "Verified accepted checkpoint, optimizer, tokenizer and corpus cursor. Nonpublic archive."
+              gh release view "$tag" --json isDraft,assets,url > release.json
+              python - <<'PY'
+              import json,pathlib
+              r=json.loads(pathlib.Path("release.json").read_text())
+              assert r["isDraft"] is True
+              actual={x["name"]:x["size"] for x in r["assets"]}
+              expected={p.name:p.stat().st_size for p in pathlib.Path("assets").iterdir() if p.is_file()}
+              assert actual==expected
+              print("PASS draft archive",r["url"],sum(actual.values()))
+              PY
+              rm -r assets
+            done < selected
+          done < run_ids
