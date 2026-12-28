@@ -24,15 +24,31 @@ jobs:
         run: |
           set -euo pipefail
           gh api --paginate 'repos/Sheff1981/jarvis-core-/actions/workflows/470801672/runs?status=success&per_page=100' --jq '.workflow_runs[].id' > run_ids
-          gh api --paginate 'repos/Sheff1981/jarvis-core-/actions/workflows/native-135m-training-day.yml/runs?per_page=100' --jq '.workflow_runs[].id' >> run_ids
-          sort -u run_ids -o run_ids
+          gh api --paginate 'repos/Sheff1981/jarvis-core-/actions/workflows/470890584/runs?per_page=100' --jq '.workflow_runs[].id' >> run_ids
+          sort -urn run_ids -o run_ids
           while read -r run; do
             gh api "repos/Sheff1981/jarvis-core-/actions/runs/$run/artifacts?per_page=100" --jq '.artifacts[] | select(.expired==false and (.name|startswith("jarvis-135m-mass-candidate-"))) | [.name,.id,.digest] | @tsv' > selected
             while IFS=$'\t' read -r name id digest; do
               [[ "$name" =~ ^jarvis-135m-mass-candidate-[0-9]+$ && "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
               tag="mass-checkpoint-run-$run-artifact-$id"
-              if gh release view "$tag" >/dev/null 2>&1; then
-                echo "Already preserved $tag"
+              if release_id=$(gh release view "$tag" --json databaseId --jq '.databaseId' 2>view-error); then
+                gh api "repos/$GH_REPO/releases/$release_id" > existing.json
+                python - "$name" "$digest" <<'PY'
+          import hashlib, json, pathlib, sys
+          name, digest = sys.argv[1:]
+          r = json.loads(pathlib.Path("existing.json").read_text())
+          assert r["draft"] is True
+          assets = {x["name"]: x for x in r["assets"]}
+          assert all(x["size"] > 0 and x["state"] == "uploaded" for x in assets.values())
+          assert {"README.txt", "SHA256SUMS", "SOURCE_SHA256SUMS"} <= assets.keys()
+          source = (digest[7:] + "  " + name + ".zip\n").encode()
+          assert assets["SOURCE_SHA256SUMS"]["digest"] == "sha256:" + hashlib.sha256(source).hexdigest()
+          parts = sorted(k for k in assets if k.startswith(name + ".zip"))
+          assert parts == [name+".zip"] or (len(parts) >= 2 and parts == [f"{name}.zip.part-{i:03d}" for i in range(len(parts))])
+          checks = "".join(assets[k]["digest"].removeprefix("sha256:") + "  " + k + "\n" for k in parts)
+          assert assets["SHA256SUMS"]["digest"] == "sha256:" + hashlib.sha256(checks.encode()).hexdigest()
+          PY
+                echo "Verified existing draft $tag"
                 continue
               fi
               mkdir -p assets
@@ -55,14 +71,19 @@ jobs:
               printf 'Accepted source run %s, artifact %s. Verify SHA256SUMS, reassemble name.zip.part-* if split, and check SOURCE_SHA256SUMS. Nonpublic backup.\n' "$run" "$id" > README.txt
               cd ..
               gh release create "$tag" assets/* --draft --target "$GITHUB_SHA" --title "JARVIS accepted streaming checkpoint $run" --notes "Verified accepted checkpoint, optimizer, tokenizer and corpus cursor. Nonpublic archive."
-              gh release view "$tag" --json isDraft,assets,url > release.json
+              release_id=$(gh release view "$tag" --json databaseId --jq '.databaseId')
+              gh api "repos/$GH_REPO/releases/$release_id" > release.json
               python - <<'PY'
-          import json,pathlib
+          import hashlib,json,pathlib
           r=json.loads(pathlib.Path("release.json").read_text())
-          assert r["isDraft"] is True
+          assert r["draft"] is True
           actual={x["name"]:x["size"] for x in r["assets"]}
           expected={p.name:p.stat().st_size for p in pathlib.Path("assets").iterdir() if p.is_file()}
           assert actual==expected
+          for asset in r["assets"]:
+              with (pathlib.Path("assets") / asset["name"]).open("rb") as stream:
+                  assert asset["digest"] == "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+          print("PASS remote SHA256", sorted(actual))
           print("PASS draft archive",r["url"],sum(actual.values()))
           PY
               rm -r assets
