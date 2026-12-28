@@ -25,11 +25,12 @@ jobs:
           set -euo pipefail
           gh api --paginate 'repos/Sheff1981/jarvis-core-/actions/workflows/470801672/runs?status=success&per_page=100' --jq '.workflow_runs[].id' > run_ids
           gh api --paginate 'repos/Sheff1981/jarvis-core-/actions/workflows/470890584/runs?per_page=100' --jq '.workflow_runs[].id' >> run_ids
+          gh api --paginate 'repos/Sheff1981/jarvis-core-/actions/workflows/471495073/runs?per_page=100' --jq '.workflow_runs[].id' >> run_ids
           sort -urn run_ids -o run_ids
           while read -r run; do
-            gh api "repos/Sheff1981/jarvis-core-/actions/runs/$run/artifacts?per_page=100" --jq '.artifacts[] | select(.expired==false and (.name|startswith("jarvis-135m-mass-candidate-"))) | [.name,.id,.digest] | @tsv' | sort -k1,1Vr > selected
+            gh api "repos/Sheff1981/jarvis-core-/actions/runs/$run/artifacts?per_page=100" --jq '.artifacts[] | select(.expired==false and (.name|test("^jarvis-135m-(mass-candidate|foundation)-[0-9]+$"))) | [.name,.id,.digest] | @tsv' | sort -k1,1Vr > selected
             while IFS=$'\t' read -r name id digest; do
-              [[ "$name" =~ ^jarvis-135m-mass-candidate-[0-9]+$ && "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+              [[ "$name" =~ ^jarvis-135m-(mass-candidate|foundation)-[0-9]+$ && "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
               tag="mass-checkpoint-run-$run-artifact-$id"
               if release_id=$(gh release view "$tag" --json databaseId --jq '.databaseId' 2>view-error); then
                 gh api "repos/$GH_REPO/releases/$release_id" > existing.json
@@ -62,7 +63,10 @@ jobs:
               printf '%s  %s.zip\n' "${digest#sha256:}" "$name" > SOURCE_SHA256SUMS
               sha256sum -c SOURCE_SHA256SUMS
               unzip -tq "$name.zip"
-              if ! unzip -p "$name.zip" retention.txt | grep -Fxq 'retention=PASS'; then
+              if [[ "$name" == jarvis-135m-foundation-* ]]; then
+                unzip -p "$name.zip" manifest.txt | grep -Fxq 'state=experimental_foundation'
+                unzip -p "$name.zip" foundation.json | python -m json.tool >/dev/null
+              elif ! unzip -p "$name.zip" retention.txt | grep -Fxq 'retention=PASS'; then
                 echo "Skipping unaccepted candidate $id"
                 cd ..
                 rm -r assets
@@ -73,9 +77,9 @@ jobs:
                 rm "$name.zip"
               fi
               sha256sum -- *.zip* > SHA256SUMS
-              printf 'Accepted source run %s, artifact %s. Verify SHA256SUMS, reassemble name.zip.part-* if split, and check SOURCE_SHA256SUMS. Nonpublic backup.\n' "$run" "$id" > README.txt
+              printf 'Checkpoint source run %s, artifact %s. Verify SHA256SUMS, reassemble name.zip.part-* if split, and check SOURCE_SHA256SUMS. Nonpublic backup.\n' "$run" "$id" > README.txt
               cd ..
-              gh release create "$tag" assets/* --draft --target "$GITHUB_SHA" --title "JARVIS accepted streaming checkpoint $run" --notes "Verified accepted checkpoint, optimizer, tokenizer and corpus cursor. Nonpublic archive."
+              gh release create "$tag" assets/* --draft --target "$GITHUB_SHA" --title "JARVIS streaming checkpoint $run" --notes "Integrity-verified checkpoint, optimizer, tokenizer and corpus cursor. Foundation artifacts are experimental and are not accepted dialogue weights. Nonpublic archive."
               release_id=$(gh release view "$tag" --json databaseId --jq '.databaseId')
               gh api "repos/$GH_REPO/releases/$release_id" > release.json
               python - <<'PY'
